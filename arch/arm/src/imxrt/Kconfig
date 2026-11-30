@@ -816,7 +816,7 @@ config FLEXIO1_PODF_DIVIDER
 
 endif # IMXRT_FLEXIO1
 
-if ARCH_FAMILY_IMXRT105x || ARCH_FAMILY_IMXRT106x || ARCH_FAMILY_IMXRT117x
+if ARCH_FAMILY_IMXRT105x || ARCH_FAMILY_IMXRT106x || ARCH_FAMILY_IMXRT117x || ARCH_FAMILY_IMXRT118x
 
 config IMXRT_FLEXIO2
 	bool "FLEXIO2"
@@ -882,9 +882,92 @@ config IMXRT_FLEXIO3
 		FLEXIO3 uses the FLEXIO2 clock settings.
 
 endif # ARCH_FAMILY_IMXRT106x
-endif # ARCH_FAMILY_IMXRT105x || ARCH_FAMILY_IMXRT106x
+endif # ARCH_FAMILY_IMXRT105x || ARCH_FAMILY_IMXRT106x || ARCH_FAMILY_IMXRT117x || ARCH_FAMILY_IMXRT118x
 
 endmenu # FlexIO Peripherals
+
+menu "FlexIO DShot"
+
+config IMXRT_FLEXIO_DSHOT
+	bool
+	default n
+	select DSHOT
+
+choice
+	prompt "DShot timestamp source"
+	default IMXRT_FLEXIO_DSHOT_TS_NONE
+	depends on IMXRT_FLEXIO_DSHOT
+
+config IMXRT_FLEXIO_DSHOT_TS_SYSTIME
+	bool "Use clock_systime"
+	---help---
+		Use clock_systime for DShot response timestamping.
+
+config IMXRT_FLEXIO_DSHOT_TS_BOARDTIME
+	bool "Use board provided timestamping function"
+	---help---
+		Board-specific sources provide board_systime_timespec().
+
+config IMXRT_FLEXIO_DSHOT_TS_NONE
+	bool "Timestamping disabled"
+	---help---
+		No timestamping; timestamps stay at zero.
+
+endchoice # DShot timestamp source
+
+config IMXRT_FLEXIO1_DSHOT
+	bool "Enable FLEXIO1 based DShot"
+	depends on ARCH_FAMILY_IMXRT118x
+	default n
+	select IMXRT_FLEXIO_DSHOT
+	select IMXRT_FLEXIO1
+
+config IMXRT_FLEXIO1_DSHOT_NCHANNELS
+	int "Number of channels for FLEXIO1 DShot"
+	depends on IMXRT_FLEXIO1_DSHOT
+	default 8
+	range 1 8
+
+config IMXRT_FLEXIO1_DSHOT_TX_TIMER
+	int "FlexIO timer to use for TX on all channels"
+	depends on IMXRT_FLEXIO1_DSHOT
+	default 6
+	range -1 7
+
+config IMXRT_FLEXIO1_DSHOT_CHANNEL_PINS
+	hex "FlexIO outputs used for FLEXIO1 DShot channels"
+	depends on IMXRT_FLEXIO1_DSHOT
+	default 0x0706050403020100
+	---help---
+		Packed pin-index array: one byte per channel, byte 0 is channel 0.
+
+config IMXRT_FLEXIO2_DSHOT
+	bool "Enable FLEXIO2 based DShot"
+	depends on ARCH_FAMILY_IMXRT118x
+	default n
+	select IMXRT_FLEXIO_DSHOT
+	select IMXRT_FLEXIO2
+
+config IMXRT_FLEXIO2_DSHOT_NCHANNELS
+	int "Number of channels for FLEXIO2 DShot"
+	depends on IMXRT_FLEXIO2_DSHOT
+	default 8
+	range 1 8
+
+config IMXRT_FLEXIO2_DSHOT_TX_TIMER
+	int "FlexIO timer to use for TX on all channels"
+	depends on IMXRT_FLEXIO2_DSHOT
+	default 6
+	range -1 7
+
+config IMXRT_FLEXIO2_DSHOT_CHANNEL_PINS
+	hex "FlexIO outputs used for FLEXIO2 DShot channels"
+	depends on IMXRT_FLEXIO2_DSHOT
+	default 0x0706050403020100
+	---help---
+		Packed pin-index array: one byte per channel, byte 0 is channel 0.
+
+endmenu # FlexIO DShot
 
 menu "LPUART Peripherals"
 

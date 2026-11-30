@@ -119,6 +119,10 @@ if(CONFIG_IMXRT_FLEXIO)
   list(APPEND SRCS imxrt_flexio.c)
 endif()
 
+if(CONFIG_IMXRT_FLEXIO_DSHOT)
+  list(APPEND SRCS imxrt_flexio_dshot.c)
+endif()
+
 if(CONFIG_IMXRT_FLEXPWM)
   list(APPEND SRCS imxrt_flexpwm.c)
 endif()
