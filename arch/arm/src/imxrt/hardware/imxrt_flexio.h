@@ -118,6 +118,22 @@
 #define IMXRT_FLEXIO_TIMCMP5_OFFSET       0x0514
 #define IMXRT_FLEXIO_TIMCMP6_OFFSET       0x0518
 #define IMXRT_FLEXIO_TIMCMP7_OFFSET       0x051c
+
+/* Indexed register offsets */
+
+#define IMXRT_FLEXIO_SHIFTCTL_OFFSET(n) \
+  (IMXRT_FLEXIO_SHIFTCTL0_OFFSET + (n) * 4)
+#define IMXRT_FLEXIO_SHIFTCFG_OFFSET(n) \
+  (IMXRT_FLEXIO_SHIFTCFG0_OFFSET + (n) * 4)
+#define IMXRT_FLEXIO_SHIFTBUFBIS_OFFSET(n) \
+  (IMXRT_FLEXIO_SHIFTBUFBIS0_OFFSET + (n) * 4)
+#define IMXRT_FLEXIO_TIMCTL_OFFSET(n) \
+  (IMXRT_FLEXIO_TIMCTL0_OFFSET + (n) * 4)
+#define IMXRT_FLEXIO_TIMCFG_OFFSET(n) \
+  (IMXRT_FLEXIO_TIMCFG0_OFFSET + (n) * 4)
+#define IMXRT_FLEXIO_TIMCMP_OFFSET(n) \
+  (IMXRT_FLEXIO_TIMCMP0_OFFSET + (n) * 4)
+
 #define IMXRT_FLEXIO_SHIFTBUFNBS0_OFFSET  0x0680 /* Shifter Buffer N Nibble Byte Swapped Register, array offset: 0x680, array step: 0x4 */
 #define IMXRT_FLEXIO_SHIFTBUFNBS1_OFFSET  0x0684
 #define IMXRT_FLEXIO_SHIFTBUFNBS2_OFFSET  0x0688
@@ -522,6 +538,16 @@
  */
 
 #define FLEXIO_TIMCTL_TIMOD(x)                   ((((uint32_t)(x)) << FLEXIO_TIMCTL_TIMOD_SHIFT) & FLEXIO_TIMCTL_TIMOD_MASK)
+
+#define FLEXIO_TIMCTL_ONETIM_MASK                (0x20u)
+#define FLEXIO_TIMCTL_ONETIM_SHIFT               (5u)
+
+/* ONETIM - Timer One Time Operation
+ *  0b0..Event is generated as normal
+ *  0b1..Event is blocked unless timer status flag is clear
+ */
+
+#define FLEXIO_TIMCTL_ONETIM(x)                  ((((uint32_t)(x)) << FLEXIO_TIMCTL_ONETIM_SHIFT) & FLEXIO_TIMCTL_ONETIM_MASK)
 
 #define FLEXIO_TIMCTL_PINPOL_MASK                (0x80u)
 #define FLEXIO_TIMCTL_PINPOL_SHIFT               (7u)
