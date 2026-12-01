@@ -3178,6 +3178,11 @@ static void imx9_reset(struct imx9_driver_s *priv)
 static void imx9_enet_mux_io(void)
 {
 #ifdef CONFIG_IMX9_ENET1
+
+#ifdef MUX_ENET1_NRST
+  imx9_iomux_configure(MUX_ENET1_NRST);
+#endif
+
   imx9_iomux_configure(MUX_ENET1_MDIO);
   imx9_iomux_configure(MUX_ENET1_MDC);
 
