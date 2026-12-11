@@ -220,8 +220,8 @@ struct txmbstats
 
 struct flexcan_config_s
 {
-  uint32_t tx_pin;           /* GPIO configuration for TX */
-  uint32_t rx_pin;           /* GPIO configuration for RX */
+  gpio_pinset_t tx_pin;      /* GPIO configuration for TX */
+  gpio_pinset_t rx_pin;      /* GPIO configuration for RX */
   uint32_t irq;              /* Combined interrupt */
 };
 
