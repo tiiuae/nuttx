@@ -260,7 +260,7 @@ int imxrt_netc_switch_initialize(const struct imxrt_netc_hw_s *hw,
   putreg32(UINT16_MAX, SWREG(NETC_SW_FDBHTMCR));
 
   int reg_idx = 0;
-  for (int port = 0; port < hw->portcount + 1; port++)
+  for (port = 0; port < hw->portcount + 1; port++)
     {
       if (port < hw->portcount)
         {
