@@ -202,6 +202,7 @@ struct imxrt_dev_s
   gpio_pinset_t sw_cd_gpio;           /* If a non USDHCx CD pin is used,
                                        * this is its GPIO */
   uint32_t cd_invert;                 /* If true invert the CD pin */
+  bool nonremovable;                  /* Soldered media, no card detect */
 };
 
 /* Register logging support */
@@ -384,6 +385,9 @@ struct imxrt_dev_s g_sdhcdev[IMXRT_MAX_SDHC_DEV_SLOTS] =
 #if defined(CONFIG_IMXRT_USDHC1_INVERT_CD)
     .cd_invert         = true,
 #endif
+#if defined(BOARD_USDHC1_NONREMOVABLE)
+    .nonremovable      = true,
+#endif
     .dev                =
     {
 #ifdef CONFIG_SDIO_MUXBUS
@@ -446,6 +450,9 @@ struct imxrt_dev_s g_sdhcdev[IMXRT_MAX_SDHC_DEV_SLOTS] =
 #if defined(CONFIG_IMXRT_USDHC2_INVERT_CD)
     .cd_invert         = true,
 #endif
+#if defined(BOARD_USDHC2_NONREMOVABLE)
+    .nonremovable      = true,
+#endif
     .dev                =
     {
 #ifdef CONFIG_SDIO_MUXBUS
@@ -493,10 +500,10 @@ struct imxrt_dev_s g_sdhcdev[IMXRT_MAX_SDHC_DEV_SLOTS] =
       .dmarecvsetup     = imxrt_recvsetup,
       .dmasendsetup     = imxrt_sendsetup,
 #endif
+#endif
     },
     .waitsem = SEM_INITIALIZER(0),
-  }
-#endif
+  },
 #endif
 };
 
@@ -1568,7 +1575,11 @@ static sdio_statset_t imxrt_status(struct sdio_dev_s *dev)
    * as PIN_USDHCx_CD_GPIO
    */
 
-  if (priv->sw_cd_gpio != 0)
+  if (priv->nonremovable)
+    {
+      present = true;
+    }
+  else if (priv->sw_cd_gpio != 0)
     {
       present = priv->cd_invert ^ !imxrt_gpio_read(priv->sw_cd_gpio);
     }
@@ -3316,7 +3327,7 @@ void imxrt_usdhc_set_sdio_card_isr(struct sdio_dev_s *dev,
     }
 
 #if defined(CONFIG_MMCSD_HAVE_CARDDETECT)
-  if (priv->sw_cd_gpio == 0)
+  if (!priv->nonremovable && priv->sw_cd_gpio == 0)
     {
       priv->cintints |= USDHC_INT_CINS | USDHC_INT_CRM;
     }
