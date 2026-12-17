@@ -1633,9 +1633,13 @@ static int imxrt_txavail(struct net_driver_s *dev)
 static int imxrt_ioctl(struct net_driver_s *dev, int cmd,
                          unsigned long arg)
 {
+
+#ifdef CONFIG_NETDEV_CAN_IOCTL
   struct imxrt_driver_s *priv =
       (struct imxrt_driver_s *)dev->d_private;
   struct flexcan_timeseg data_timing;
+#endif
+
   int ret;
 
   switch (cmd)
