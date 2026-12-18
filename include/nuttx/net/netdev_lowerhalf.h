@@ -172,6 +172,12 @@ struct netdev_ops_s
   /* reclaim - try to reclaim packets sent by netdev. */
 
   CODE void (*reclaim)(FAR struct netdev_lowerhalf_s *dev);
+
+  /* poll - optional preparation for a deferred RX/TX pass, called once
+   * with the network locked before receive() and transmit().
+   */
+
+  CODE void (*poll)(FAR struct netdev_lowerhalf_s *dev);
 };
 
 /* This structure is a set of wireless handlers, leave unsupported operations

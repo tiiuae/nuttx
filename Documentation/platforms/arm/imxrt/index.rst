@@ -207,7 +207,8 @@ Descriptor settings are shared, but DMA allocations, quotas, ring indices,
 interrupts and recovery state are per controller. The common IOB pool must
 cover the aggregate load when both interfaces operate.
 
-The common NETDEV worker owns packet polling and protocol dispatch.
+The common NETDEV worker reclaims completed TX slots in batches before
+packet polling and protocol dispatch, even when TX quota remains.
 Interrupts remain enabled even with a nonzero upper-half polling period.
 A separate LPWORK item polls links and detects five-second TX stalls.
 ENETC1 carrier requires an operational CPU path and at least one selected

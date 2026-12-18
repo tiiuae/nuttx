@@ -674,10 +674,16 @@ static void netdev_upper_rxpoll_work(FAR struct netdev_upperhalf_s *upper)
 static void netdev_upper_work(FAR void *arg)
 {
   FAR struct netdev_upperhalf_s *upper = arg;
+  FAR struct netdev_lowerhalf_s *lower = upper->lower;
 
   /* RX may release quota and driver buffer, so do RX first. */
 
   net_lock();
+  if (lower->ops->poll != NULL)
+    {
+      lower->ops->poll(lower);
+    }
+
   netdev_upper_rxpoll_work(upper);
   netdev_upper_txavail_work(upper);
   net_unlock();

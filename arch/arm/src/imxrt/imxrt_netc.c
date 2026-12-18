@@ -112,7 +112,9 @@ static int imxrt_netc_ifdown(struct netdev_lowerhalf_s *lower);
 static int imxrt_netc_transmit(struct netdev_lowerhalf_s *lower,
                               netpkt_t *packet);
 static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower);
+static bool imxrt_netc_reclaim_tx(struct imxrt_netc_s *priv);
 static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower);
+static void imxrt_netc_poll(struct netdev_lowerhalf_s *lower);
 #ifdef CONFIG_NET_MCASTGROUP
 static int imxrt_netc_multicast(struct netdev_lowerhalf_s *lower,
                                const uint8_t *mac);
@@ -133,6 +135,7 @@ static const struct netdev_ops_s g_netc_ops =
   .transmit = imxrt_netc_transmit,
   .receive  = imxrt_netc_receive,
   .reclaim  = imxrt_netc_reclaim,
+  .poll     = imxrt_netc_poll,
 #ifdef CONFIG_NET_MCASTGROUP
   .addmac   = imxrt_netc_multicast,
   .rmmac    = imxrt_netc_multicast,
@@ -674,7 +677,11 @@ static void imxrt_netc_linkwork(void *arg)
 
   if (priv->state == NETC_UP)
     {
-      imxrt_netc_reclaim(&priv->lower);
+      if (imxrt_netc_reclaim_tx(priv))
+        {
+          netdev_lower_rxready(&priv->lower);
+        }
+
       if (priv->state == NETC_UP && priv->txclean != priv->txprod &&
           clock_systime_ticks() - priv->txtime[priv->txclean] >
           NETC_TX_TIMEOUT)
@@ -784,23 +791,28 @@ static int imxrt_netc_ifdown(struct netdev_lowerhalf_s *lower)
   return ret;
 }
 
-static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
+static bool imxrt_netc_reclaim_tx(struct imxrt_netc_s *priv)
 {
-  struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
+  struct netdev_lowerhalf_s *lower = &priv->lower;
   struct imxrt_netc_txdesc_s *desc;
   unsigned int consumer;
   uint32_t flags;
 
   if (priv->state != NETC_UP)
     {
-      return;
+      return false;
     }
 
   if ((getreg32(TXREG(priv, NETC_BDR_SR)) & NETC_BDR_SBE) != 0)
     {
       nerr("NETC transmit DMA bus error\n");
       imxrt_netc_fault(priv);
-      return;
+      return false;
+    }
+
+  if (priv->txclean == priv->txprod)
+    {
+      return false;
     }
 
   consumer = getreg32(TXREG(priv, NETC_TX_CIR)) & NETC_BDR_INDEX_MASK;
@@ -808,7 +820,7 @@ static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
     {
       nerr("NETC invalid transmit consumer: %u\n", consumer);
       imxrt_netc_fault(priv);
-      return;
+      return false;
     }
 
   /* The extension is the final BD. Never recycle half a descriptor pair. */
@@ -819,7 +831,12 @@ static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
     {
       nerr("NETC transmit consumer exceeds outstanding packets\n");
       imxrt_netc_fault(priv);
-      return;
+      return false;
+    }
+
+  if (priv->txclean == consumer)
+    {
+      return false;
     }
 
   UP_DMB();
@@ -840,7 +857,24 @@ static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
       netpkt_free(lower, priv->txpacket[priv->txclean], NETPKT_TX);
       priv->txpacket[priv->txclean] = NULL;
       priv->txclean = (priv->txclean + 1) % NETC_TX_SLOTS;
-      netdev_lower_txdone(lower);
+      NETDEV_TXDONE(&lower->netdev);
+    }
+
+  return true;
+}
+
+static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
+{
+  imxrt_netc_reclaim_tx((struct imxrt_netc_s *)lower);
+}
+
+static void imxrt_netc_poll(struct netdev_lowerhalf_s *lower)
+{
+  struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
+
+  if (priv->txclean != priv->txprod)
+    {
+      imxrt_netc_reclaim_tx(priv);
     }
 }
 
@@ -864,16 +898,19 @@ static int imxrt_netc_transmit(struct netdev_lowerhalf_s *lower,
       return -EMSGSIZE;
     }
 
-  imxrt_netc_reclaim(lower);
-  if (priv->state != NETC_UP)
-    {
-      return -EIO;
-    }
-
   if (next == priv->txclean)
     {
-      nerr("NETC TX quota exceeded\n");
-      return -EBUSY;
+      imxrt_netc_reclaim_tx(priv);
+      if (priv->state != NETC_UP)
+        {
+          return -EIO;
+        }
+
+      if (next == priv->txclean)
+        {
+          nerr("NETC TX quota exceeded\n");
+          return -EBUSY;
+        }
     }
 
   ret = netpkt_copyout(lower, priv->dma_cpu->txbuffer[slot], packet,
