@@ -67,6 +67,10 @@
 #  define NETC_TX_ICPT        2  /* log2(NETC_TX_THRESHOLD) + 1 */
 #endif
 
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+#  define NETC_MCAST_BUCKETS  64
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -103,6 +107,9 @@ struct imxrt_netc_s
   struct work_s linkwork;
   netpkt_t *txpacket[NETC_TX_SLOTS];
   clock_t txtime[NETC_TX_SLOTS];
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+  uint16_t mcastrefs[NETC_MCAST_BUCKETS];
+#endif
   uintptr_t msgintr;
   int irq;
 #ifdef CONFIG_IMXRT_NETC_COALESCE
@@ -137,7 +144,12 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower);
 static bool imxrt_netc_reclaim_tx(struct imxrt_netc_s *priv);
 static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower);
 static void imxrt_netc_poll(struct netdev_lowerhalf_s *lower);
-#ifdef CONFIG_NET_MCASTGROUP
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+static int imxrt_netc_addmac(struct netdev_lowerhalf_s *lower,
+                            const uint8_t *mac);
+static int imxrt_netc_rmmac(struct netdev_lowerhalf_s *lower,
+                           const uint8_t *mac);
+#elif defined(CONFIG_NET_MCASTGROUP)
 static int imxrt_netc_multicast(struct netdev_lowerhalf_s *lower,
                                const uint8_t *mac);
 #endif
@@ -158,7 +170,10 @@ static const struct netdev_ops_s g_netc_ops =
   .receive  = imxrt_netc_receive,
   .reclaim  = imxrt_netc_reclaim,
   .poll     = imxrt_netc_poll,
-#ifdef CONFIG_NET_MCASTGROUP
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+  .addmac   = imxrt_netc_addmac,
+  .rmmac    = imxrt_netc_rmmac,
+#elif defined(CONFIG_NET_MCASTGROUP)
   .addmac   = imxrt_netc_multicast,
   .rmmac    = imxrt_netc_multicast,
 #endif
@@ -464,6 +479,34 @@ static void imxrt_netc_rxarm(struct imxrt_netc_s *priv, unsigned int slot)
   up_clean_dcache((uintptr_t)desc, (uintptr_t)desc + sizeof(*desc));
 }
 
+static void imxrt_netc_mcast_program(struct imxrt_netc_s *priv)
+{
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+  uint32_t hash0 = 0;
+  uint32_t hash1 = 0;
+  unsigned int index;
+
+  for (index = 0; index < 32; index++)
+    {
+      if (priv->mcastrefs[index] != 0)
+        {
+          hash0 |= UINT32_C(1) << index;
+        }
+
+      if (priv->mcastrefs[index + 32] != 0)
+        {
+          hash1 |= UINT32_C(1) << index;
+        }
+    }
+
+  putreg32(hash0, priv->hw->enetc + NETC_ENETC_PSIMMHFR0);
+  putreg32(hash1, priv->hw->enetc + NETC_ENETC_PSIMMHFR1);
+  putreg32(0, priv->hw->enetc + NETC_ENETC_PSIPMMR);
+#else
+  putreg32(NETC_ENETC_MCPROMISC, priv->hw->enetc + NETC_ENETC_PSIPMMR);
+#endif
+}
+
 static int imxrt_netc_start(struct imxrt_netc_s *priv)
 {
   const uint8_t *mac = priv->lower.netdev.d_mac.ether.ether_addr_octet;
@@ -521,7 +564,7 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   putreg32(address, priv->hw->port + NETC_PORT_PMAR0);
   putreg32(mac[4] | ((uint32_t)mac[5] << 8),
            priv->hw->port + NETC_PORT_PMAR1);
-  putreg32(NETC_ENETC_MCPROMISC, priv->hw->enetc + NETC_ENETC_PSIPMMR);
+  imxrt_netc_mcast_program(priv);
   putreg32(NETC_ENETC_VLANPROMISC | NETC_ENETC_VLANUNTAGGED,
            priv->hw->enetc + NETC_ENETC_PSIPVMR);
   putreg32(0, priv->hw->enetc + NETC_ENETC_PARCSCR);
@@ -1076,7 +1119,83 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
   return NULL;
 }
 
-#ifdef CONFIG_NET_MCASTGROUP
+#ifdef CONFIG_IMXRT_NETC_MCAST_FILTER
+static int imxrt_netc_mcast_update(struct netdev_lowerhalf_s *lower,
+                                  const uint8_t *mac, bool add)
+{
+  struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
+  uint64_t address = 0;
+  unsigned int index = 0;
+  unsigned int i;
+  uint16_t *refs;
+  uintptr_t reg;
+  uint32_t bit;
+
+  if ((mac[0] & 1) == 0)
+    {
+      return -EINVAL;
+    }
+
+  /* The SI hashes a MAC by folding its eight six-bit groups with XOR. */
+
+  for (i = 0; i < ETHER_ADDR_LEN; i++)
+    {
+      address |= (uint64_t)mac[i] << (8 * i);
+    }
+
+  for (; address != 0; address >>= 6)
+    {
+      index ^= address & (NETC_MCAST_BUCKETS - 1);
+    }
+
+  refs = &priv->mcastrefs[index];
+  if (*refs == UINT16_MAX)
+    {
+      /* Keep the bucket enabled once its exact count is lost. */
+
+      return OK;
+    }
+
+  if (add)
+    {
+      if (++*refs == UINT16_MAX)
+        {
+          nwarn("NETC multicast hash bucket %u saturated\n", index);
+        }
+    }
+  else if (*refs != 0)
+    {
+      --*refs;
+    }
+  else
+    {
+      nwarn("NETC multicast hash bucket %u already empty\n", index);
+      return -ENOENT;
+    }
+
+  if (priv->state == NETC_UP && *refs == (add ? 1 : 0))
+    {
+      reg = priv->hw->enetc + (index < 32 ? NETC_ENETC_PSIMMHFR0 :
+                                           NETC_ENETC_PSIMMHFR1);
+      bit = UINT32_C(1) << (index % 32);
+      modifyreg32(reg, add ? 0 : bit, add ? bit : 0);
+    }
+
+  return OK;
+}
+
+static int imxrt_netc_addmac(struct netdev_lowerhalf_s *lower,
+                            const uint8_t *mac)
+{
+  return imxrt_netc_mcast_update(lower, mac, true);
+}
+
+static int imxrt_netc_rmmac(struct netdev_lowerhalf_s *lower,
+                           const uint8_t *mac)
+{
+  return imxrt_netc_mcast_update(lower, mac, false);
+}
+#elif defined(CONFIG_NET_MCASTGROUP)
 static int imxrt_netc_multicast(struct netdev_lowerhalf_s *lower,
                                const uint8_t *mac)
 {

@@ -732,6 +732,16 @@ config IMXRT_NETC_COALESCE
 		timer for sparse traffic. Leave disabled until latency and loss
 		have been checked on the target board.
 
+config IMXRT_NETC_MCAST_FILTER
+	bool "Filter CPU-bound NETC multicast by IGMP membership"
+	default n
+	depends on NET_IGMP && !NET_IPv6 && !NET_PKT
+	---help---
+		Drop multicast at the station interface unless its MAC matches
+		an IPv4 multicast membership. External switch forwarding is
+		unchanged. Leave disabled for applications that need multicast
+		without joining the group.
+
 config IMXRT_NETC_LINK_POLL_MS
 	int "NETC PHY link polling interval (milliseconds)"
 	default 1000

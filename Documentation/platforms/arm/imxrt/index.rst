@@ -66,8 +66,12 @@ Selected external switch ports share one VLAN-unaware bridge domain
 broadcast, unknown unicast and multicast are
 flooded to bridge members. ENETC filters CPU unicast using its primary MAC
 address. Multicast reception includes IPv6 discovery without optional
-multicast group callbacks. Packet sockets see CPU-delivered traffic, not
-all hardware-switched transit traffic.
+multicast group callbacks. In IPv4 IGMP builds without packet sockets,
+``CONFIG_IMXRT_NETC_MCAST_FILTER`` can restrict CPU-bound multicast to MACs
+matching the station interface's membership hash. Leave it disabled if an
+application needs to receive multicast without joining a group. External
+switch forwarding is unchanged. Packet sockets see CPU-delivered traffic,
+not all hardware-switched transit traffic.
 
 Half-duplex, forced PHY modes, GMII, Clause 45 PHYs, promiscuous transit
 capture, jumbo frames and checksum/timestamp offloads are not implemented.

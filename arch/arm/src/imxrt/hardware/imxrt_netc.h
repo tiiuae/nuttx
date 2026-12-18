@@ -129,6 +129,8 @@
 #define NETC_ENETC_PARCSCR          0x009c
 #define NETC_ENETC_PSIPMMR          0x0200
 #define NETC_ENETC_MCPROMISC        (1 << 16)
+#define NETC_ENETC_PSIMMHFR0        0x2058
+#define NETC_ENETC_PSIMMHFR1        0x205c
 #define NETC_ENETC_PSIPVMR          0x0204
 #define NETC_ENETC_VLANPROMISC      (1 << 0)
 #define NETC_ENETC_VLANUNTAGGED     (1 << 16)
