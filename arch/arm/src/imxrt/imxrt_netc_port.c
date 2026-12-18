@@ -396,11 +396,18 @@ int imxrt_netc_port_link(const struct imxrt_netc_ports_hw_s *hw,
 
   if (config->phy.status != UINT16_MAX)
     {
-      ret = imxrt_netc_mdio_read(hw->mdio, link->phyaddr, config->phy.status,
-                                &status);
-      if (ret < 0)
+      if (config->phy.status == MII_MCR)
         {
-          return ret;
+          status = local;
+        }
+      else
+        {
+          ret = imxrt_netc_mdio_read(hw->mdio, link->phyaddr,
+                                    config->phy.status, &status);
+          if (ret < 0)
+            {
+              return ret;
+            }
         }
 
       if ((status & config->phy.duplex) == 0)

@@ -227,6 +227,8 @@ ENETC0 polls only while its interface is up and enables its physical MAC
 only after a valid full-duplex negotiated mode is applied. Link loss and
 PHY errors remove carrier and gate the direct MAC. Recovery invalidates
 the applied speed so even a same-speed link is reapplied after reset.
+PHYs that report speed and duplex in the basic control register reuse the
+auto-negotiation control read.
 
 Interface down and TX recovery reset only the affected ENETC PCI function.
 ENETC0 does not call switch CPU/FDB helpers; ENETC1 retains external switching
