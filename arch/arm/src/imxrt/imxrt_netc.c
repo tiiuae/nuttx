@@ -60,6 +60,13 @@
 #define TXREG(p, r)        ((p)->hw->si + NETC_TX_BASE(NETC_TX_RING) + (r))
 #define RXREG(p, r)        ((p)->hw->si + NETC_RX_BASE(0) + (r))
 
+#ifdef CONFIG_IMXRT_NETC_COALESCE
+#  define NETC_COALESCE_US    20
+#  define NETC_RX_THRESHOLD   4
+#  define NETC_TX_THRESHOLD   2
+#  define NETC_TX_ICPT        2  /* log2(NETC_TX_THRESHOLD) + 1 */
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -98,6 +105,9 @@ struct imxrt_netc_s
   clock_t txtime[NETC_TX_SLOTS];
   uintptr_t msgintr;
   int irq;
+#ifdef CONFIG_IMXRT_NETC_COALESCE
+  uint16_t clock_mhz;
+#endif
   uint16_t txprod;
   uint16_t txclean;
   uint16_t rxcons;
@@ -108,6 +118,12 @@ struct imxrt_netc_s
 
 static_assert(NETC_RX_BUDGET < NETC_RX_SLOTS,
               "NETC RX batch must leave room in the ring");
+
+#ifdef CONFIG_IMXRT_NETC_COALESCE
+static_assert(NETC_RX_THRESHOLD < NETC_RX_SLOTS &&
+              NETC_TX_THRESHOLD <= NETC_TX_QUOTA,
+              "NETC interrupt thresholds must fit in the rings");
+#endif
 
 /****************************************************************************
  * Private Function Prototypes
@@ -455,6 +471,17 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   unsigned int reason;
   uint32_t address;
   uint32_t status;
+#ifdef CONFIG_IMXRT_NETC_COALESCE
+  uint32_t ictt = priv->clock_mhz * NETC_COALESCE_US;
+  uint32_t tx_icr0 = NETC_BDR_COALESCE | NETC_TX_ICPT;
+  uint32_t tx_ier = NETC_TX_THRESHOLD_IE;
+  uint32_t rx_icr0 = NETC_BDR_COALESCE | NETC_RX_THRESHOLD;
+#else
+  uint32_t ictt = 0;
+  uint32_t tx_icr0 = 0;
+  uint32_t tx_ier = NETC_TX_FRAME_IE;
+  uint32_t rx_icr0 = NETC_BDR_COALESCE | 1;
+#endif
   int ret;
 
   if (!imxrt_netc_macvalid(mac))
@@ -549,8 +576,8 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   putreg32(0, TXREG(priv, NETC_BDR_PIR));
   putreg32(0, TXREG(priv, NETC_TX_CIR));
   putreg32(CONFIG_IMXRT_NETC_NTXDESC, TXREG(priv, NETC_BDR_LENR));
-  putreg32(0, TXREG(priv, NETC_BDR_ICR0));
-  putreg32(0, TXREG(priv, NETC_BDR_ICR1));
+  putreg32(ictt, TXREG(priv, NETC_BDR_ICR1));
+  putreg32(tx_icr0, TXREG(priv, NETC_BDR_ICR0));
   putreg32(priv->dma_bus + offsetof(struct imxrt_netc_dma_s, rx),
            RXREG(priv, NETC_BDR_BAR0));
   putreg32(0, RXREG(priv, NETC_BDR_BAR1));
@@ -558,9 +585,8 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   putreg32(0, RXREG(priv, NETC_RX_CIR));
   putreg32(NETC_RX_SLOTS, RXREG(priv, NETC_BDR_LENR));
   putreg32(NETC_BUFFER_SIZE, RXREG(priv, NETC_RX_BSR));
-  putreg32(0, RXREG(priv, NETC_BDR_ICR1));
-  putreg32(NETC_RX_COALESCE | NETC_RX_THRESHOLD,
-           RXREG(priv, NETC_BDR_ICR0));
+  putreg32(ictt, RXREG(priv, NETC_BDR_ICR1));
+  putreg32(rx_icr0, RXREG(priv, NETC_BDR_ICR0));
 
   /* ERR051622: use the fixed EA MSI-X resource, not the reported BIR. */
 
@@ -574,7 +600,7 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   getreg32(priv->msgintr + NETC_MSGINTR_MSIR);
   getreg32(TXREG(priv, NETC_BDR_IDR));
   getreg32(RXREG(priv, NETC_BDR_IDR));
-  putreg32(NETC_TX_FRAME_IE, TXREG(priv, NETC_BDR_IER));
+  putreg32(tx_ier, TXREG(priv, NETC_BDR_IER));
   putreg32(NETC_RX_THRESHOLD_IE, RXREG(priv, NETC_BDR_IER));
   putreg32(0, priv->hw->msix + NETC_MSIX_CONTROL);
   modifyreg16(priv->hw->function + NETC_PCI_MSIXCTL,
@@ -1236,6 +1262,9 @@ static int imxrt_netc_register(size_t index,
   priv->link.phyaddr = UINT8_MAX;
   priv->msgintr = g_msgintr_base[config->msgintr - 1];
   priv->irq = g_msgintr_irq[config->msgintr - 1];
+#ifdef CONFIG_IMXRT_NETC_COALESCE
+  priv->clock_mhz = clock_hz / 1000000;
+#endif
   priv->lower.ops = &g_netc_ops;
   priv->lower.quota[NETPKT_TX] = NETC_TX_QUOTA;
   priv->lower.quota[NETPKT_RX] = 1;

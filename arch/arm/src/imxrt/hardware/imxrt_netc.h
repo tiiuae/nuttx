@@ -117,10 +117,10 @@
 #define NETC_BDR_IER                0xa0
 #define NETC_BDR_IDR                0xa4
 #define NETC_TX_FRAME_IE            (1 << 1)
+#define NETC_TX_THRESHOLD_IE        (1 << 0)
 #define NETC_RX_THRESHOLD_IE        (1 << 0)
 #define NETC_BDR_ICR0               0xa8
-#define NETC_RX_COALESCE            (1u << 31)
-#define NETC_RX_THRESHOLD           1
+#define NETC_BDR_COALESCE           (1u << 31)
 #define NETC_BDR_ICR1               0xac
 #define NETC_BDR_INDEX_MASK         0xffff
 

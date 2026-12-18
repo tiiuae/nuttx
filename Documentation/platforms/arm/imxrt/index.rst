@@ -212,6 +212,9 @@ packet polling and protocol dispatch, even when TX quota remains.
 Each worker pass handles at most four RX descriptors, including drops,
 before letting TX run and yielding the network lock. The driver snapshots
 the RX producer and publishes rearmed slots at the end of each batch.
+``CONFIG_IMXRT_NETC_COALESCE`` selects RX and TX thresholds of four and
+two packets, respectively, and a 20 microsecond timer. It is disabled by
+default; verify sparse-packet delivery, latency and drops before enabling it.
 Interrupts remain enabled even with a nonzero upper-half polling period.
 A separate LPWORK item polls links and detects five-second TX stalls.
 ENETC1 carrier requires an operational CPU path and at least one selected

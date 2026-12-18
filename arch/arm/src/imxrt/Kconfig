@@ -724,6 +724,14 @@ config IMXRT_NETC_NRXDESC
 	default 32 if IMXRT_NETC_RX32
 	default 64 if IMXRT_NETC_RX64
 
+config IMXRT_NETC_COALESCE
+	bool "Coalesce NETC packet interrupts"
+	default n
+	---help---
+		Use RX and TX packet thresholds with a 20 microsecond hardware
+		timer for sparse traffic. Leave disabled until latency and loss
+		have been checked on the target board.
+
 config IMXRT_NETC_LINK_POLL_MS
 	int "NETC PHY link polling interval (milliseconds)"
 	default 1000
