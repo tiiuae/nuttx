@@ -886,7 +886,7 @@ static int imxrt_netc_transmit(struct netdev_lowerhalf_s *lower,
 
   up_clean_dcache((uintptr_t)priv->dma_cpu->txbuffer[slot],
                  (uintptr_t)priv->dma_cpu->txbuffer[slot] +
-                 NETC_BUFFER_SIZE);
+                 ALIGN_UP(length, NETC_DCACHE_LINESIZE));
   desc = &priv->dma_cpu->tx[slot];
   memset(desc, 0, sizeof(*desc));
   desc->address = htole32(priv->dma_bus +
@@ -951,12 +951,13 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
         }
       else
         {
-          up_invalidate_dcache((uintptr_t)priv->dma_cpu->rxbuffer[slot],
-                               (uintptr_t)priv->dma_cpu->rxbuffer[slot] +
-                               NETC_BUFFER_SIZE);
           packet = netpkt_alloc(lower, NETPKT_RX);
           if (packet != NULL)
             {
+              up_invalidate_dcache(
+                (uintptr_t)priv->dma_cpu->rxbuffer[slot],
+                (uintptr_t)priv->dma_cpu->rxbuffer[slot] +
+                ALIGN_UP(length, NETC_DCACHE_LINESIZE));
               ret = netpkt_copyin(lower, packet,
                                   priv->dma_cpu->rxbuffer[slot], length, 0);
               if (ret != length)

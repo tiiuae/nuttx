@@ -186,7 +186,9 @@ paired 16-byte TX descriptors isolate independently owned entries on
 32-byte cache lines. A shared compile-time assertion checks descriptor sizes
 and allocation alignment against the selected core's cache-line size.
 Explicit clean/invalidate and barriers apply with
-both write-through and write-back caches. Chained IOB packets are copied
+both write-through and write-back caches. TX clean and RX invalidate before
+copy cover only the frame's cache lines; RX rearming invalidates the entire
+buffer before giving it back to DMA. Chained IOB packets are copied
 through staging buffers; no global IOB alignment or section is required.
 Packet lengths include the Ethernet header and any on-wire VLAN tag, but
 exclude FCS. Hardware supplies TX padding/FCS and removes RX FCS; no VLAN
