@@ -209,6 +209,9 @@ cover the aggregate load when both interfaces operate.
 
 The common NETDEV worker reclaims completed TX slots in batches before
 packet polling and protocol dispatch, even when TX quota remains.
+Each worker pass handles at most four RX descriptors, including drops,
+before letting TX run and yielding the network lock. The driver snapshots
+the RX producer and publishes rearmed slots at the end of each batch.
 Interrupts remain enabled even with a nonzero upper-half polling period.
 A separate LPWORK item polls links and detects five-second TX stalls.
 ENETC1 carrier requires an operational CPU path and at least one selected

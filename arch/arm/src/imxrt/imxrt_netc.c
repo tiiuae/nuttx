@@ -56,6 +56,7 @@
 #define NETC_LINK_INTERVAL MSEC2TICK(CONFIG_IMXRT_NETC_LINK_POLL_MS)
 #define NETC_TX_TIMEOUT    SEC2TICK(5)
 #define NETC_TX_RING       1
+#define NETC_RX_BUDGET     4
 #define TXREG(p, r)        ((p)->hw->si + NETC_TX_BASE(NETC_TX_RING) + (r))
 #define RXREG(p, r)        ((p)->hw->si + NETC_RX_BASE(0) + (r))
 
@@ -100,8 +101,13 @@ struct imxrt_netc_s
   uint16_t txprod;
   uint16_t txclean;
   uint16_t rxcons;
+  uint16_t rxprod;
+  unsigned int rxbudget;
   bool rxdiscard;
 };
+
+static_assert(NETC_RX_BUDGET < NETC_RX_SLOTS,
+              "NETC RX batch must leave room in the ring");
 
 /****************************************************************************
  * Private Function Prototypes
@@ -525,6 +531,8 @@ static int imxrt_netc_start(struct imxrt_netc_s *priv)
   priv->txprod = 0;
   priv->txclean = 0;
   priv->rxcons = 0;
+  priv->rxprod = 0;
+  priv->rxbudget = 0;
   priv->rxdiscard = false;
   memset(priv->dma_cpu, 0, sizeof(*priv->dma_cpu));
   up_clean_dcache((uintptr_t)priv->dma_cpu,
@@ -872,6 +880,8 @@ static void imxrt_netc_poll(struct netdev_lowerhalf_s *lower)
 {
   struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
 
+  priv->rxbudget = NETC_RX_BUDGET;
+
   if (priv->txclean != priv->txprod)
     {
       imxrt_netc_reclaim_tx(priv);
@@ -947,7 +957,6 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
   struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
   struct imxrt_netc_rxdesc_s *desc;
   netpkt_t *packet;
-  unsigned int budget = NETC_RX_SLOTS;
   unsigned int producer;
   unsigned int slot;
   unsigned int length;
@@ -955,24 +964,40 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
   bool discard;
   int ret;
 
-  while (priv->state == NETC_UP && budget-- != 0)
+  while (priv->state == NETC_UP)
     {
-      producer = getreg32(RXREG(priv, NETC_BDR_PIR)) & NETC_BDR_INDEX_MASK;
-      if (producer >= NETC_RX_SLOTS ||
-          (getreg32(RXREG(priv, NETC_BDR_SR)) & NETC_BDR_SBE) != 0)
-        {
-          nerr("NETC receive DMA error, producer %u\n", producer);
-          NETDEV_RXERRORS(&lower->netdev);
-          imxrt_netc_fault(priv);
-          return NULL;
-        }
-
       slot = priv->rxcons;
-      if (producer == slot)
+      if (priv->rxprod == slot)
         {
+          producer = getreg32(RXREG(priv, NETC_BDR_PIR)) &
+                     NETC_BDR_INDEX_MASK;
+          if (producer >= NETC_RX_SLOTS ||
+              (getreg32(RXREG(priv, NETC_BDR_SR)) & NETC_BDR_SBE) != 0)
+            {
+              nerr("NETC receive DMA error, producer %u\n", producer);
+              NETDEV_RXERRORS(&lower->netdev);
+              imxrt_netc_fault(priv);
+              return NULL;
+            }
+
+          priv->rxprod = producer;
+          if (producer == slot)
+            {
+              return NULL;
+            }
+        }
+
+      if (priv->rxbudget == 0)
+        {
+          /* Acknowledging a batch interrupt may have left more RX work
+           * than fits in this pass. Periodic polling already retries.
+           */
+
+          netdev_lower_rxready(lower);
           return NULL;
         }
 
+      priv->rxbudget--;
       desc = &priv->dma_cpu->rx[slot];
       up_invalidate_dcache((uintptr_t)desc, (uintptr_t)desc + sizeof(*desc));
       UP_DMB();
@@ -1008,8 +1033,12 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
 
       imxrt_netc_rxarm(priv, slot);
       priv->rxcons = (slot + 1) % NETC_RX_SLOTS;
-      UP_DSB();
-      putreg32(priv->rxcons, RXREG(priv, NETC_RX_CIR));
+      if (priv->rxcons == priv->rxprod || priv->rxbudget == 0)
+        {
+          UP_DSB();
+          putreg32(priv->rxcons, RXREG(priv, NETC_RX_CIR));
+        }
+
       if (packet != NULL)
         {
           return packet;
