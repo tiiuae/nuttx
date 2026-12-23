@@ -39,6 +39,7 @@
 
 #include <arpa/inet.h>
 
+#include <nuttx/clock.h>
 #include <nuttx/wdog.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
@@ -200,8 +201,14 @@ struct imx9_driver_s
   uint8_t                      rxtail;      /* The next RX descriptor to use */
   uint8_t                      phyaddr;     /* Selected PHY address */
   struct wdog_s                txtimeout;   /* TX timeout timer */
+  spinlock_t                   irq_lock;    /* Protects the interrupt and watchdog state */
+  clock_t                      txdeadline;  /* Deadline of the current TX watchdog */
+  bool                         txarmed;     /* TX watchdog deadline is valid */
+  bool                         irq_pending; /* IRQ work owns the mask */
+  bool                         recovering;  /* Timeout recovery owns the mask */
   uint32_t                     ints;        /* Enabled interrupts */
   struct work_s                irqwork;     /* For deferring interrupt work to the work queue */
+  struct work_s                timeoutwork; /* For deferring timeout recovery to LPWORK */
   struct work_s                pollwork;    /* For deferring poll work to the work queue */
 };
 
@@ -346,6 +353,7 @@ static struct imx9_driver_s g_enet[] =
 #  endif
       },
     .base         = IMX9_ENET_BASE,
+    .irq_lock     = SP_UNLOCKED,
     .clk_gate     = CCM_LPCG_ENET1,
     .irq          = IMX9_IRQ_ENET,
     .phy_list     = g_enet1_phy_list,
@@ -532,6 +540,20 @@ static bool imx9_txringfull(struct imx9_driver_s *priv)
   return (txdesc2->status1 & TXDESC_R) != 0;
 }
 
+/* Caller holds irq_lock.  Only the worker that owns a mask can release it. */
+
+static void imx9_update_eimr(struct imx9_driver_s *priv)
+{
+  uint32_t mask = 0;
+
+  if (priv->bifup && !priv->irq_pending && !priv->recovering)
+    {
+      mask = priv->ints;
+    }
+
+  imx9_enet_putreg32(priv, mask, IMX9_ENET_EIMR_OFFSET);
+}
+
 /****************************************************************************
  * Function: imx9_transmit
  *
@@ -546,9 +568,7 @@ static bool imx9_txringfull(struct imx9_driver_s *priv)
  *   OK on success; a negated errno on failure
  *
  * Assumptions:
- *   May or may not be called from an interrupt handler.  In either case,
- *   global interrupts are disabled, either explicitly or indirectly through
- *   interrupt handling logic.
+ *   The network is locked.
  *
  ****************************************************************************/
 
@@ -556,6 +576,10 @@ static int imx9_transmit(struct imx9_driver_s *priv, uint32_t *buf_swap)
 {
   struct enet_desc_s *txdesc = &priv->txdesc[priv->txhead].d1;
   struct enet_desc_s *txdesc2 = &priv->txdesc[priv->txhead].d2;
+  irqstate_t flags;
+  clock_t deadline;
+  bool arm;
+  bool full;
   int split;
   uint32_t buf = (uintptr_t)priv->dev.d_buf;
   int len = priv->dev.d_len;
@@ -643,7 +667,9 @@ static int imx9_transmit(struct imx9_driver_s *priv, uint32_t *buf_swap)
    * stoppable transmit events.
    */
 
-  if (imx9_txringfull(priv))
+  full = imx9_txringfull(priv);
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  if (full)
     {
       priv->ints &= ~RX_INTERRUPTS;
     }
@@ -651,7 +677,8 @@ static int imx9_transmit(struct imx9_driver_s *priv, uint32_t *buf_swap)
   /* Enable TX interrupts */
 
   priv->ints |= TX_INTERRUPTS;
-  imx9_enet_putreg32(priv, priv->ints, IMX9_ENET_EIMR_OFFSET);
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
 
   /* The latter descriptor was update first. This ensures that the DMA
    * won't start before all the descriptor data has been updated and it
@@ -673,8 +700,21 @@ static int imx9_transmit(struct imx9_driver_s *priv, uint32_t *buf_swap)
 
   /* Setup the TX timeout watchdog (perhaps restarting the timer) */
 
-  wd_start(&priv->txtimeout, IMX9_TXTIMEOUT,
-           imx9_txtimeout_expiry, (wdparm_t)priv);
+  deadline = clock_delay2abstick(IMX9_TXTIMEOUT);
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  arm = !priv->recovering;
+  if (arm)
+    {
+      priv->txdeadline = deadline;
+      priv->txarmed = true;
+    }
+
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+  if (arm)
+    {
+      wd_start_abstick(&priv->txtimeout, deadline,
+                      imx9_txtimeout_expiry, (wdparm_t)priv);
+    }
 
   return OK;
 }
@@ -746,7 +786,7 @@ static int imx9_txpoll(struct net_driver_s *dev)
  *   None
  *
  * Assumptions:
- *   Global interrupts are disabled by interrupt handling logic.
+ *   The network is locked.
  *
  ****************************************************************************/
 
@@ -755,6 +795,17 @@ static void imx9_dopoll(struct imx9_driver_s *priv)
   struct net_driver_s *dev = &priv->dev;
   struct enet_desc_s *txdesc;
   struct enet_desc_s *txdesc2;
+  irqstate_t flags;
+  bool ready;
+
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  ready = priv->bifup && !priv->recovering;
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+
+  if (!ready)
+    {
+      return;
+    }
 
   /* Check if the next TX descriptor is owned by the Ethernet DMA or
    * CPU.  We cannot perform the TX poll if we are unable to accept
@@ -1011,9 +1062,7 @@ static void imx9_receive(struct imx9_driver_s *priv)
               rxdesc->status1  = RXDESC_E;
               UP_DSB();
 
-              up_clean_dcache((uintptr_t)&rxdesc[(-1)],
-                              (uintptr_t)&rxdesc[(-1)] +
-                              2 * sizeof(rxdesc[0]));
+              up_clean_dcache((uintptr_t)rxdesc, (uintptr_t)(rxdesc + 2));
 
               /* Indicate that we produced empty receive buffers */
 
@@ -1047,25 +1096,29 @@ static void imx9_receive(struct imx9_driver_s *priv)
  *   None
  *
  * Assumptions:
- *   Global interrupts are disabled by the watchdog logic.
  *   The network is locked.
  *
  ****************************************************************************/
 
 static void imx9_txdone(struct imx9_driver_s *priv)
 {
+  irqstate_t flags;
+
   DEBUGASSERT(priv->dev.d_len == 0 && priv->dev.d_buf == NULL);
 
   /* Cancel the timeout watchdog */
+
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  priv->txarmed = false;
+  priv->ints |= RX_INTERRUPTS;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
 
   wd_cancel(&priv->txtimeout);
 
   /* Update statistics */
 
   NETDEV_TXDONE(&priv->dev);
-
-  priv->ints |= RX_INTERRUPTS;
-  imx9_enet_putreg32(priv, priv->ints, IMX9_ENET_EIMR_OFFSET);
 
   /* Poll the network for new XMIT data */
 
@@ -1085,14 +1138,17 @@ static void imx9_txdone(struct imx9_driver_s *priv)
  *   OK on success
  *
  * Assumptions:
- *   The network is locked.
+ *   Called from the Ethernet work queue.
  *
  ****************************************************************************/
 
 static void imx9_enet_interrupt_work(void *arg)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)arg;
-  uint32_t pending;
+  irqstate_t flags;
+  uint32_t ints;
+  uint32_t pending = 0;
+  int ret;
 #ifdef CONFIG_NET_MCASTGROUP
   uint32_t gaurstore;
   uint32_t galrstore;
@@ -1102,13 +1158,15 @@ static void imx9_enet_interrupt_work(void *arg)
 
   net_lock();
 
-  /* Get the set of unmasked, pending interrupt. */
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  ints = priv->ints;
+  if (priv->bifup && !priv->recovering)
+    {
+      pending = imx9_enet_getreg32(priv, IMX9_ENET_EIR_OFFSET) & ints;
+      imx9_enet_putreg32(priv, pending, IMX9_ENET_EIR_OFFSET);
+    }
 
-  pending = imx9_enet_getreg32(priv, IMX9_ENET_EIR_OFFSET) & priv->ints;
-
-  /* Clear the pending interrupts */
-
-  imx9_enet_putreg32(priv, pending, IMX9_ENET_EIR_OFFSET);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
 
   /* Check for errors */
 
@@ -1118,7 +1176,7 @@ static void imx9_enet_interrupt_work(void *arg)
 
       NETDEV_ERRORS(&priv->dev);
 
-      nerr("pending %" PRIx32 " ints %" PRIx32 "\n", pending, priv->ints);
+      nerr("pending %" PRIx32 " ints %" PRIx32 "\n", pending, ints);
     }
 
   if (pending & CRITICAL_ERROR)
@@ -1139,18 +1197,22 @@ static void imx9_enet_interrupt_work(void *arg)
 #endif
 
       imx9_ifdown(&priv->dev);
-      imx9_ifup_action(&priv->dev, false);
-
+      ret = imx9_ifup_action(&priv->dev, false);
+      if (ret < 0)
+        {
+          nerr("ERROR: Ethernet restart failed: %d\n", ret);
+        }
+      else
+        {
 #ifdef CONFIG_NET_MCASTGROUP
-      /* Now write the multicast table back */
+          /* Now write the multicast table back */
 
-      imx9_enet_putreg32(priv, gaurstore, IMX9_ENET_GAUR_OFFSET);
-      imx9_enet_putreg32(priv, galrstore, IMX9_ENET_GALR_OFFSET);
+          imx9_enet_putreg32(priv, gaurstore, IMX9_ENET_GAUR_OFFSET);
+          imx9_enet_putreg32(priv, galrstore, IMX9_ENET_GALR_OFFSET);
 #endif
 
-      /* Then poll the network for new XMIT data */
-
-      imx9_dopoll(priv);
+          imx9_dopoll(priv);
+        }
     }
   else
     {
@@ -1175,11 +1237,13 @@ static void imx9_enet_interrupt_work(void *arg)
         }
     }
 
-  net_unlock();
-
   /* Re-enable Ethernet interrupts */
 
-  imx9_enet_putreg32(priv, priv->ints, IMX9_ENET_EIMR_OFFSET);
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  priv->irq_pending = false;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+  net_unlock();
 }
 
 /****************************************************************************
@@ -1205,14 +1269,34 @@ static void imx9_enet_interrupt_work(void *arg)
 static int imx9_enet_interrupt(int irq, void *context, void *arg)
 {
   register struct imx9_driver_s *priv = (struct imx9_driver_s *)arg;
+  irqstate_t flags;
+  int ret;
 
-  /* Mask all the interrupts */
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  if (!priv->bifup || priv->recovering || priv->irq_pending)
+    {
+      spin_unlock_irqrestore(&priv->irq_lock, flags);
+      return OK;
+    }
 
-  imx9_enet_putreg32(priv, 0, IMX9_ENET_EIMR_OFFSET);
+  priv->irq_pending = true;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
 
   /* Schedule to perform the interrupt processing on the worker thread. */
 
-  work_queue(ETHWORK, &priv->irqwork, imx9_enet_interrupt_work, priv, 0);
+  ret = work_queue(ETHWORK, &priv->irqwork, imx9_enet_interrupt_work,
+                   priv, 0);
+  if (ret < 0)
+    {
+      nerr("ERROR: Failed to queue Ethernet interrupt work: %d\n", ret);
+
+      flags = spin_lock_irqsave(&priv->irq_lock);
+      priv->irq_pending = false;
+      imx9_update_eimr(priv);
+      spin_unlock_irqrestore(&priv->irq_lock, flags);
+    }
+
   return OK;
 }
 
@@ -1235,6 +1319,19 @@ static int imx9_enet_interrupt(int irq, void *context, void *arg)
 static void imx9_txtimeout_work(void *arg)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)arg;
+  irqstate_t flags;
+  bool recover;
+  int ret;
+
+  net_lock();
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  recover = priv->bifup && priv->recovering;
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+  if (!recover)
+    {
+      net_unlock();
+      return;
+    }
 
   /* Increment statistics and dump debug info */
 
@@ -1246,12 +1343,16 @@ static void imx9_txtimeout_work(void *arg)
 
   NETDEV_TXTIMEOUTS(&priv->dev);
   imx9_ifdown(&priv->dev);
-  imx9_ifup_action(&priv->dev, false);
+  ret = imx9_ifup_action(&priv->dev, false);
+  if (ret < 0)
+    {
+      nerr("ERROR: Ethernet timeout recovery failed: %d\n", ret);
+    }
+  else
+    {
+      imx9_dopoll(priv);
+    }
 
-  /* Then poll the network for new XMIT data */
-
-  net_lock();
-  imx9_dopoll(priv);
   net_unlock();
 }
 
@@ -1276,22 +1377,35 @@ static void imx9_txtimeout_work(void *arg)
 static void imx9_txtimeout_expiry(wdparm_t arg)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)arg;
+  irqstate_t flags;
+  int ret;
 
-  /* Disable further Ethernet interrupts.  This will prevent some race
-   * conditions with interrupt work.
-   */
+  flags = spin_lock_irqsave(&priv->irq_lock);
 
-  imx9_enet_putreg32(priv, 0, IMX9_ENET_EIMR_OFFSET);
-  priv->ints = 0;
+  /* A callback in flight on another CPU can outlive a cancel or rearm. */
 
-  /* Schedule to perform the TX timeout processing on the worker thread,
-   * canceling any pending interrupt work. Note: this runs always in the
-   * low-priority queue instead of ETHWORK. It is too intrusive for the
-   * high-priority queue, running ifdown / ifup sequence and communicating
-   * with PHY.
-   */
+  if (!priv->txarmed ||
+      !clock_compare(priv->txdeadline, clock_systime_ticks()))
+    {
+      spin_unlock_irqrestore(&priv->irq_lock, flags);
+      return;
+    }
 
-  work_queue(LPWORK, &priv->irqwork, imx9_txtimeout_work, priv, 0);
+  priv->txarmed = false;
+  priv->recovering = true;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+
+  /* PHY I/O during recovery belongs on the low-priority queue. */
+
+  ret = work_queue(LPWORK, &priv->timeoutwork, imx9_txtimeout_work,
+                   priv, 0);
+  if (ret < 0)
+    {
+      /* Leave the MAC interrupts masked until an explicit down/up. */
+
+      nerr("ERROR: Failed to queue Ethernet timeout recovery: %d\n", ret);
+    }
 }
 
 /****************************************************************************
@@ -1319,6 +1433,7 @@ static int imx9_ifup_action(struct net_driver_s *dev, bool resetphy)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)dev;
   uint8_t *mac = dev->d_mac.ether.ether_addr_octet;
+  irqstate_t flags;
   uint32_t ecr;
   uint32_t rcr;
   uint32_t tcr;
@@ -1486,9 +1601,7 @@ static int imx9_ifup_action(struct net_driver_s *dev, bool resetphy)
   imx9_enet_putreg32(priv, (uint32_t)(uintptr_t)priv->txdesc,
                      IMX9_ENET_TDSR_OFFSET);
 
-  /* Mask and clear all ENET interrupts */
-
-  imx9_enet_putreg32(priv, 0, IMX9_ENET_EIMR_OFFSET);
+  /* Clear pending ENET interrupts while still masked. */
 
   imx9_enet_putreg32(priv, 0xffffffff, IMX9_ENET_EIR_OFFSET);
 
@@ -1505,19 +1618,19 @@ static int imx9_ifup_action(struct net_driver_s *dev, bool resetphy)
 
   imx9_enet_putreg32(priv, ecr, IMX9_ENET_ECR_OFFSET);
 
-  /* Enable RX and error interrupts at the controller */
-
-  priv->ints = RX_INTERRUPTS | ERROR_INTERRUPTS;
-  imx9_enet_putreg32(priv, priv->ints, IMX9_ENET_EIMR_OFFSET);
-
-  /* Mark the interface "up" and enable interrupts */
-
-  priv->bifup = true;
-  up_enable_irq(priv->irq);
-
   /* Indicate that there have been empty receive buffers produced */
 
   imx9_enet_putreg32(priv, ENET_RDAR, IMX9_ENET_RDAR_OFFSET);
+
+  /* Release the recovery mask only once bring-up has succeeded. */
+
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  priv->ints = RX_INTERRUPTS | ERROR_INTERRUPTS;
+  priv->bifup = true;
+  priv->recovering = false;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
+  up_enable_irq(priv->irq);
 
   return OK;
 }
@@ -1565,21 +1678,21 @@ static int imx9_ifup(struct net_driver_s *dev)
 static int imx9_ifdown(struct net_driver_s *dev)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)dev;
+  irqstate_t flags;
 
   ninfo("Taking down: %u.%u.%u.%u\n",
         ip4_addr1(dev->d_ipaddr), ip4_addr2(dev->d_ipaddr),
         ip4_addr3(dev->d_ipaddr), ip4_addr4(dev->d_ipaddr));
 
-  /* Cancel the TX timeout timers */
+  flags = spin_lock_irqsave(&priv->irq_lock);
+  priv->bifup = false;
+  priv->txarmed = false;
+  priv->ints = 0;
+  imx9_update_eimr(priv);
+  spin_unlock_irqrestore(&priv->irq_lock, flags);
 
   wd_cancel(&priv->txtimeout);
-
-  /* Flush and disable the Ethernet interrupts */
-
   up_disable_irq(priv->irq);
-
-  imx9_enet_putreg32(priv, 0, IMX9_ENET_EIMR_OFFSET);
-  priv->ints = 0;
 
   /* Put the EMAC in its reset, non-operational state.  This should be
    * a known configuration that will guarantee the imx9_ifup() always
@@ -1591,10 +1704,6 @@ static int imx9_ifdown(struct net_driver_s *dev)
   /* Clear any pending interrupts */
 
   imx9_enet_putreg32(priv, 0xffffffff, IMX9_ENET_EIR_OFFSET);
-
-  /* Mark the device "down" */
-
-  priv->bifup = false;
 
   return OK;
 }
@@ -1620,16 +1729,8 @@ static void imx9_txavail_work(void *arg)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)arg;
 
-  /* Ignore the notification if the interface is not yet up */
-
   net_lock();
-  if (priv->bifup)
-    {
-      /* Poll the network for new XMIT data */
-
-      imx9_dopoll(priv);
-    }
-
+  imx9_dopoll(priv);
   net_unlock();
 }
 
@@ -1655,6 +1756,7 @@ static void imx9_txavail_work(void *arg)
 static int imx9_txavail(struct net_driver_s *dev)
 {
   struct imx9_driver_s *priv = (struct imx9_driver_s *)dev;
+  int ret;
 
   /* Is our single work structure available?  It may not be if there are
    * pending interrupt actions and we will have to ignore the Tx
@@ -1665,7 +1767,12 @@ static int imx9_txavail(struct net_driver_s *dev)
     {
       /* Schedule to serialize the poll on the worker thread. */
 
-      work_queue(ETHWORK, &priv->pollwork, imx9_txavail_work, priv, 0);
+      ret = work_queue(ETHWORK, &priv->pollwork, imx9_txavail_work, priv, 0);
+      if (ret < 0)
+        {
+          nerr("ERROR: Failed to queue Ethernet polling work: %d\n", ret);
+          return ret;
+        }
     }
 
   return OK;
@@ -2637,7 +2744,7 @@ static int imx9_phy_set_speed(struct imx9_driver_s *priv, bool autonegotiate)
   uint16_t advertise;
   uint16_t mcr;
   uint16_t force_mcr;
-  uint16_t btcr;
+  uint16_t btcr = 0;
   int ret;
 
   /* Read initial MCR and take link down */
@@ -2651,6 +2758,11 @@ static int imx9_phy_set_speed(struct imx9_driver_s *priv, bool autonegotiate)
     }
 
   ret = imx9_writemii(priv, MII_MCR, mcr | MII_MCR_PDOWN);
+  if (ret < 0)
+    {
+      nerr("ERROR: Failed to power down PHY: %d\n", ret);
+      return ret;
+    }
 
   /* If we are trying to manually set the speed, disable advertisement of the
    * other ones. In case we want to force the speed setting on the PHY,
@@ -2942,6 +3054,7 @@ errout:
 
 static inline int imx9_initphy(struct imx9_driver_s *priv, bool renogphy)
 {
+  bool autonegotiate = priv->cur_phy && priv->autoneg;
   uint16_t phydata;
   int retries;
   int ret;
@@ -3031,24 +3144,21 @@ static inline int imx9_initphy(struct imx9_driver_s *priv, bool renogphy)
           return ret;
         }
 
-      ret = imx9_phy_set_speed(priv, priv->autoneg);
+      /* With no readable PHY status, use the default speed and duplex. */
 
+      if (!autonegotiate)
+        {
+          nwarn("Can't read PHY status, using default speed and duplex\n");
+        }
+
+      ret = imx9_phy_set_speed(priv, autonegotiate);
       if (ret < 0)
         {
           nerr("ERROR: PHY setting speed failed: %d\n", ret);
           return ret;
         }
 
-      /* If this is an unknown phy, we can't read the current link speed. In
-       * that case, just set the default speed and duplex settings.
-       */
-
-      if (!priv->cur_phy || !priv->autoneg)
-        {
-          nwarn("Can't read PHY status, using default speed and duplex\n");
-          imx9_phy_set_speed(priv, false);
-        }
-      else
+      if (autonegotiate)
         {
           ret = imx9_phy_wait_autoneg_complete(priv);
           if (ret < 0)
