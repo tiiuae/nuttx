@@ -2744,7 +2744,7 @@ static int imx9_phy_set_speed(struct imx9_driver_s *priv, bool autonegotiate)
   uint16_t advertise;
   uint16_t mcr;
   uint16_t force_mcr;
-  uint16_t btcr;
+  uint16_t btcr = 0;
   int ret;
 
   /* Read initial MCR and take link down */
@@ -2758,6 +2758,11 @@ static int imx9_phy_set_speed(struct imx9_driver_s *priv, bool autonegotiate)
     }
 
   ret = imx9_writemii(priv, MII_MCR, mcr | MII_MCR_PDOWN);
+  if (ret < 0)
+    {
+      nerr("ERROR: Failed to power down PHY: %d\n", ret);
+      return ret;
+    }
 
   /* If we are trying to manually set the speed, disable advertisement of the
    * other ones. In case we want to force the speed setting on the PHY,
@@ -3049,6 +3054,7 @@ errout:
 
 static inline int imx9_initphy(struct imx9_driver_s *priv, bool renogphy)
 {
+  bool autonegotiate = priv->cur_phy && priv->autoneg;
   uint16_t phydata;
   int retries;
   int ret;
@@ -3138,24 +3144,21 @@ static inline int imx9_initphy(struct imx9_driver_s *priv, bool renogphy)
           return ret;
         }
 
-      ret = imx9_phy_set_speed(priv, priv->autoneg);
+      /* With no readable PHY status, use the default speed and duplex. */
 
+      if (!autonegotiate)
+        {
+          nwarn("Can't read PHY status, using default speed and duplex\n");
+        }
+
+      ret = imx9_phy_set_speed(priv, autonegotiate);
       if (ret < 0)
         {
           nerr("ERROR: PHY setting speed failed: %d\n", ret);
           return ret;
         }
 
-      /* If this is an unknown phy, we can't read the current link speed. In
-       * that case, just set the default speed and duplex settings.
-       */
-
-      if (!priv->cur_phy || !priv->autoneg)
-        {
-          nwarn("Can't read PHY status, using default speed and duplex\n");
-          imx9_phy_set_speed(priv, false);
-        }
-      else
+      if (autonegotiate)
         {
           ret = imx9_phy_wait_autoneg_complete(priv);
           if (ret < 0)
