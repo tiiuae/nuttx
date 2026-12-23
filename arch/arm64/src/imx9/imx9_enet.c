@@ -1011,9 +1011,7 @@ static void imx9_receive(struct imx9_driver_s *priv)
               rxdesc->status1  = RXDESC_E;
               UP_DSB();
 
-              up_clean_dcache((uintptr_t)&rxdesc[(-1)],
-                              (uintptr_t)&rxdesc[(-1)] +
-                              2 * sizeof(rxdesc[0]));
+              up_clean_dcache((uintptr_t)rxdesc, (uintptr_t)(rxdesc + 2));
 
               /* Indicate that we produced empty receive buffers */
 
