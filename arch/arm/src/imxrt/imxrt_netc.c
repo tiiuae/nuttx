@@ -24,7 +24,10 @@
 #include <nuttx/net/ethernet.h>
 #include <nuttx/net/netdev_lowerhalf.h>
 
-#include "imxrt_netc_priv.h"
+#include "imxrt_netc_enetc.h"
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+#  include <arch/board/imxrt_netc_diag.h>
+#endif
 #include "imxrt_clockconfig.h"
 #include "imxrt_dtcm.h"
 #include "hardware/imxrt_netc.h"
@@ -63,15 +66,6 @@
  * Private Types
  ****************************************************************************/
 
-enum imxrt_netc_state_e
-{
-  NETC_UNINITIALIZED = 0,
-  NETC_DOWN,
-  NETC_UP,
-  NETC_RECOVERING,
-  NETC_FAILED
-};
-
 struct imxrt_netc_dma_s
 {
   struct imxrt_netc_txdesc_s tx[NETC_TX_SLOTS];
@@ -81,26 +75,6 @@ struct imxrt_netc_dma_s
     aligned_data(NETC_DMA_ALIGN);
   uint8_t rxbuffer[NETC_RX_SLOTS][NETC_BUFFER_SIZE]
     aligned_data(NETC_DMA_ALIGN);
-};
-
-struct imxrt_netc_s
-{
-  struct netdev_lowerhalf_s lower;
-  const struct imxrt_netc_hw_s *hw;
-  struct imxrt_netc_enetc_s config;
-  struct imxrt_netc_link_s link;
-  struct imxrt_netc_dma_s *dma_cpu;
-  uint32_t dma_bus;
-  enum imxrt_netc_state_e state;
-  struct work_s linkwork;
-  netpkt_t *txpacket[NETC_TX_SLOTS];
-  clock_t txtime[NETC_TX_SLOTS];
-  uintptr_t msgintr;
-  int irq;
-  uint16_t txprod;
-  uint16_t txclean;
-  uint16_t rxcons;
-  bool rxdiscard;
 };
 
 /****************************************************************************
@@ -667,6 +641,14 @@ static void imxrt_netc_linkwork(void *arg)
       return;
     }
 
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic)
+    {
+      board_netc_phy_diag_watchdog();
+      goto reschedule;
+    }
+#endif
+
   if (priv->hw->attachment == IMXRT_NETC_SWITCH)
     {
       imxrt_netc_switch_link(&linkmask);
@@ -710,6 +692,10 @@ static void imxrt_netc_linkwork(void *arg)
     }
 
   imxrt_netc_carrier(priv, linkmask);
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+reschedule:
+#endif
   ret = work_queue(LPWORK, &priv->linkwork, imxrt_netc_linkwork, priv,
                    NETC_LINK_INTERVAL);
   if (ret < 0)
@@ -727,6 +713,13 @@ static int imxrt_netc_ifup(struct netdev_lowerhalf_s *lower)
   struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
   uint8_t linkmask = 0;
   int ret;
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic)
+    {
+      return -EBUSY;
+    }
+#endif
 
   if (priv->state == NETC_UP)
     {
@@ -764,6 +757,13 @@ static int imxrt_netc_ifdown(struct netdev_lowerhalf_s *lower)
   struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
   bool failed = priv->state == NETC_FAILED;
   int ret;
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic)
+    {
+      return -EBUSY;
+    }
+#endif
 
   if (priv->state == NETC_DOWN)
     {
@@ -834,6 +834,9 @@ static void imxrt_netc_reclaim(struct netdev_lowerhalf_s *lower)
           nerr("NETC transmit descriptor error: %08lx\n",
                (unsigned long)flags);
           NETDEV_TXERRORS(&lower->netdev);
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+          priv->diagnostic_error = true;
+#endif
         }
 
       DEBUGASSERT(priv->txpacket[priv->txclean] != NULL);
@@ -858,6 +861,13 @@ static int imxrt_netc_transmit(struct netdev_lowerhalf_s *lower,
     {
       return -ENETDOWN;
     }
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic && !priv->diagnostic_io)
+    {
+      return -EBUSY;
+    }
+#endif
 
   if (length < ETH_HDRLEN || length > NETC_PACKET_SIZE)
     {
@@ -918,6 +928,13 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
   bool discard;
   int ret;
 
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic && !priv->diagnostic_io)
+    {
+      return NULL;
+    }
+#endif
+
   while (priv->state == NETC_UP && budget-- != 0)
     {
       producer = getreg32(RXREG(priv, NETC_BDR_PIR)) & NETC_BDR_INDEX_MASK;
@@ -926,6 +943,9 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
         {
           nerr("NETC receive DMA error, producer %u\n", producer);
           NETDEV_RXERRORS(&lower->netdev);
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+          priv->diagnostic_error = true;
+#endif
           imxrt_netc_fault(priv);
           return NULL;
         }
@@ -978,10 +998,27 @@ static netpkt_t *imxrt_netc_receive(struct netdev_lowerhalf_s *lower)
         }
 
       NETDEV_RXDROPPED(&lower->netdev);
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+      priv->diagnostic_error = true;
+#endif
     }
 
   return NULL;
 }
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+struct imxrt_netc_s *imxrt_netc_diag_controller(unsigned int controller)
+{
+  return controller < IMXRT_NETC_NENETC ? &g_netc[controller] : NULL;
+}
+
+void imxrt_netc_diag_fail(struct imxrt_netc_s *priv)
+{
+  imxrt_netc_stop(priv);
+  imxrt_netc_switch_uninitialize();
+  priv->state = NETC_FAILED;
+}
+#endif
 
 #ifdef CONFIG_NET_MCASTGROUP
 static int imxrt_netc_multicast(struct netdev_lowerhalf_s *lower,
@@ -1002,6 +1039,13 @@ static int imxrt_netc_ioctl(struct netdev_lowerhalf_s *lower, int cmd,
 #ifdef CONFIG_NETDEV_PHY_IOCTL
   struct imxrt_netc_s *priv = (struct imxrt_netc_s *)lower;
   struct mii_ioctl_data_s *req = (struct mii_ioctl_data_s *)arg;
+
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+  if (priv->diagnostic)
+    {
+      return -EBUSY;
+    }
+#endif
 
   if (priv->hw->attachment == IMXRT_NETC_SWITCH)
     {

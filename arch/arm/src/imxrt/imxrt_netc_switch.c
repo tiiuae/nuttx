@@ -338,6 +338,21 @@ int imxrt_netc_switch_initialize(const struct imxrt_netc_hw_s *hw,
   return ret;
 }
 
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+int imxrt_netc_switch_phy_diag(unsigned int port, bool enable)
+{
+  const struct imxrt_netc_hw_s *hw = g_switch.hw;
+
+  if (g_switch.state != SWITCH_READY || port >= hw->portcount ||
+      !g_switch.config->ports[port].enabled)
+    {
+      return -ENODEV;
+    }
+
+  return imxrt_netc_switch_isolate(hw, hw->ports[port].reg_idx, enable);
+}
+#endif
+
 int imxrt_netc_switch_cpu(bool enable, const uint8_t *mac)
 {
   int ret;
