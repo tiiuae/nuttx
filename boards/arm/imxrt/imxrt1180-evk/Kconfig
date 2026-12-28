@@ -10,6 +10,16 @@ config IMXRT_NETC
 	select NET_PHY_RTL8201F if IMXRT_NETC_ENETC0 || IMXRT_NETC_ENETC1_PORT0
 	select NET_PHY_RTL8211F if IMXRT_NETC_ENETC1_PORT1 || IMXRT_NETC_ENETC1_PORT2 || IMXRT_NETC_ENETC1_PORT3
 
+config IMXRT_NETC_PHY_DIAGNOSTICS
+	bool "Production-only NETC PHY diagnostics"
+	default n
+	depends on IMXRT_NETC
+	---help---
+		For isolated production builds only. Provides exclusive, cable-free
+		PHY diagnostics through the existing DMA driver.
+		Diagnostic sessions temporarily disable EEE advertisement and restore
+		it before resuming normal operation.
+
 config IMXRT_DMA_POOL_SIZE
 	int "RT1180 USB DMA pool size"
 	depends on ARCH_FAMILY_IMXRT118x && IMXRT_USBDEV && USBDEV_DMAMEMORY
