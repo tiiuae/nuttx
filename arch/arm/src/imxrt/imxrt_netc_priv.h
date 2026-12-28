@@ -122,6 +122,11 @@ int imxrt_netc_switch_initialize(const struct imxrt_netc_hw_s *hw,
 int imxrt_netc_switch_uninitialize(void);
 int imxrt_netc_switch_cpu(bool enable, const uint8_t *mac);
 int imxrt_netc_switch_link(uint8_t *linkmask);
+#ifdef CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS
+int imxrt_netc_switch_phy_diag(unsigned int port, bool enable);
+int imxrt_netc_switch_isolate(const struct imxrt_netc_hw_s *hw,
+                             unsigned int port, bool enable);
+#endif
 
 #ifdef CONFIG_NETDEV_PHY_IOCTL
 int imxrt_netc_switch_ioctl(int cmd, unsigned long arg);
