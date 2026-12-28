@@ -32,6 +32,10 @@ ifeq ($(CONFIG_IMXRT_NETC),y)
 CSRCS += imxrt_netc.c
 endif
 
+ifeq ($(CONFIG_IMXRT_NETC_PHY_DIAGNOSTICS),y)
+CSRCS += imxrt_netc_phy_diag.c imxrt_netc_diag.c imxrt_netc_switch_phy_diag.c
+endif
+
 ifeq ($(CONFIG_IMXRT_HYPERRAM),y)
 CSRCS += imxrt_hyperram_setup.c
 endif
