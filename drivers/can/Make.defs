@@ -34,6 +34,10 @@ ifeq ($(CONFIG_CAN_MCP2515),y)
 CSRCS += mcp2515.c
 endif
 
+ifeq ($(CONFIG_CAN_MCP2518FD),y)
+CSRCS += mcp2518fd.c
+endif
+
 ifeq ($(CONFIG_CAN_SJA1000),y)
   CSRCS += sja1000.c
 endif

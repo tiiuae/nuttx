@@ -221,6 +221,55 @@ config MCP2515_SPI_SCK_FREQUENCY
 
 endif # CAN_MCP2515
 
+config CAN_MCP2518FD
+	bool "Microchip MCP2518FD CAN FD Controller over SPI"
+	default n
+	depends on SPI
+	select ARCH_HAVE_CAN_ERRORS
+	select CAN_TXREADY
+	---help---
+		Enable driver support for Microchip MCP2518FD. The controller may
+		also be configured for classical CAN 2.0B operation.
+
+if CAN_MCP2518FD
+
+config MCP2518_BITRATE
+	int "MCP2518 nominal CAN bitrate"
+	default 500000
+	range 10000 1000000
+	---help---
+		Nominal CAN bus bitrate in bits per second. The driver calculates
+		the MCP2518FD NBRP, TSEG1, TSEG2, and SJW register values from this
+		bitrate and MCP2518_CLK_FREQUENCY.
+
+config MCP2518_CLK_FREQUENCY
+	int "MCP2518 external clock frequency"
+	default 40000000
+	range 20000000 40000000
+	---help---
+		MCP2518FD external clock frequency in Hz. Use either 20000000
+		(20 MHz) or 40000000 (40 MHz). The PLL remains disabled for both
+		clock options.
+
+config MCP2518FD_DATA_BITRATE
+	int "MCP2518FD CAN FD data bitrate"
+	depends on CAN_FD
+	default 1000000
+	range 10000 8000000
+	---help---
+		CAN FD data-phase bitrate in bits per second. The driver calculates
+		the MCP2518FD DBRP, DTSEG1, DTSEG2, and DSJW values from this bitrate
+		and MCP2518_CLK_FREQUENCY. The configured data bitrate must be
+		supported by the selected controller clock and must be at least the
+		nominal bitrate.
+
+config MCP2518FD_SPI_SCK_FREQUENCY
+	int "MCP2518FD SPI SCK frequency"
+	default 10000000
+	range 100000 20000000
+
+endif # CAN_MCP2518FD
+
 menuconfig CAN_SJA1000
 	tristate "Philips/NXP SJA1000 devices"
 
